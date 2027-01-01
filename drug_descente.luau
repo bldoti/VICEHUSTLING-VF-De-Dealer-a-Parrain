@@ -405,15 +405,14 @@ local function allumer(v: string)
 	N("VEHICLE::SET_VEHICLE_SIREN", "h,b->", v, true)
 end
 
--- Opération élimination : gyrophares et sirène, de jour comme de nuit. Patrouille et perquisition :
--- gyrophares la nuit seulement, sans le son.
-local function sirene(o: any, v: string)
-	if o.niveau == 3 then
-		allumer(v)
-	elseif nuit() then
+-- Ajout local : tous les niveaux arrivent gyrophares et sirène, de jour comme de nuit. Patrouille et
+-- perquisition : le son est coupé 20 s après l'arrivée (muet = true), les gyrophares restent.
+-- Opération élimination : tout reste allumé.
+local function sirene(o: any, v: string, muet: boolean?)
+	if muet == true and o.niveau < 3 then
 		N("VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS", "h,b->", v, true)
-		allumer(v)
 	end
+	allumer(v)
 end
 
 -- Le trajet par la route : d'abord l'ordre de conduite de Patrouilles, sinon celui de Cops Overhaul.
@@ -1357,7 +1356,8 @@ vise.on_tick(function(dt: number)
 					c.garee = true
 					N("AUDIO::SET_SIREN_WITH_NO_DRIVER", "h,b->", c.v, true)
 				end
-				sirene(o, c.v)
+				c.garee_s = (c.garee_s or 0) + 1
+				sirene(o, c.v, c.garee_s > 20)
 			end
 		end
 		for _, c in o.convoi do

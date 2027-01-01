@@ -67,6 +67,27 @@ local CONFIG = {
 		test_key = false,      -- ajout local : true remet F6 (descente de test)
 		lawyer = 15000,
 	},
+	-- Ajout local : ton dossier de police (0 à 100, page principale de l'appli). Il se remplit :
+	-- la pression gagnée (act_rate par point), une poursuite (stars), une descente qui saisit (raid),
+	-- tes dealers arrêtés ou tombés (crew), un gérant arrêté (mgr), un témoin qui parle (witness).
+	-- Un gérant arrêté parle à witness_chance %, un dealer à crew_chance % : tu as witness_minutes
+	-- pour payer shush $ et le faire taire. Sans rien de neuf pendant quiet min, -1 point toutes
+	-- les fade min. Niveaux (levels) : surveillé (tes coins chauffent plus vite), enquête (un
+	-- versement d'un gérant dès freeze_from $ peut être gelé : freeze_chance %, freeze_cut % saisis),
+	-- mandat (toute la région de police du coin concerné est en alerte, Vice City, Hamlet, etc. : dès
+	-- que tu y entres, la police te reconnaît, warrant_stars étoiles ; ailleurs, tu es tranquille. Sur la
+	-- carte, un grand cercle rouge couvre la région (mesurée au début du mandat ; warrant_radius m
+	-- autour du coin si elle ne peut pas l'être). Jusqu'à l'avocat du
+	-- mandat : warrant_lawyer $ ; le dossier redescend alors à warrant_after). L'avocat anti-pression retire `lawyer` points.
+	-- Corrompre un flic : bribe $, retire bribe_off points, rate à bribe_fail % (+bribe_back), une fois
+	-- toutes les bribe_gap min. dossier = false : rien de tout ça.
+	dossier = { act_rate = 0.15, stars = 3, raid = 8, crew = 6, mgr = 5, witness = 20,
+		witness_chance = 30, crew_chance = 20, witness_minutes = 10, shush = 10000,
+		quiet = 10, fade = 3, levels = { 30, 60, 85 },
+		freeze_from = 5000, freeze_chance = 25, freeze_cut = 30,
+		warrant_stars = 4, warrant_radius = 600, warrant_lawyer = 250000, warrant_after = 40,
+		lawyer = 25, bribe = 25000, bribe_off = 40, bribe_fail = 25, bribe_back = 15, bribe_gap = 20,
+		test = false },      -- les lignes « Test » de l'appli (page principale) : false quand tu as fini de tester
 	-- Set 210 ("i want to add a fronting system where the plugs can front you ... but if you dont
 	-- pay back there are reprocussions"; the user chose: drugs on credit, one in-game day to pay,
 	-- warnings first, then shooters and his men taking it back). In a plug's list the row
@@ -113,6 +134,21 @@ local CONFIG = {
 	-- raid = false / hit = false: none of that. corner = false switches all of this off.
 	corner = {
 		remote_cut = 10,      -- "Encaisser a distance" (appli, ZONES) : la commission, en pour cent
+		-- Ajout local : un gérant par coin (appli, sur le coin : « Engager un gerant »).
+		-- Toutes les `every` minutes il verse le cash sur BuckMe moins sa part (`cut`, selon son rang).
+		-- Un versement au-dessus de `loud` $ fait monter la tension du coin (+`loud_info` par tranche).
+		-- Sous `low` g il va à ta trap house la plus proche : `load` s pour charger, plus le trajet
+		-- (`speed` m par minute), `carry` g au plus par voyage, jusqu'à `refill` g.
+		-- Dossier de police : il le repère à `spot` % (patrouille, perquisition, opération), puis met
+		-- la came à l'abri en `hide` s (mini, maxi). Si la police arrive avant : pris avec la came
+		-- (`caught` % d'arrestation). Une descente normale : `arrest` %.
+		-- En route : `rob` % de braquage par km, `control` % de contrôle par tranche de 10 de tension ;
+		-- braqué en allant déposer le cash : `rob_cash` % à chaque versement.
+		-- Rangs : débutant, confirmé dès `ranks[2]` missions, expert dès `ranks[3]` (plus rapide,
+		-- repère mieux, moins de risques en route, mais il prend une plus grosse part).
+		manager = { cut = { 10, 15, 20 }, every = 5, low = 50, refill = 250, carry = 100, load = 120, speed = 500,
+			spot = { 70, 50, 30 }, hide = { 120, 240 }, arrest = 50, caught = 75, rob = 4, rob_cash = 1, control = 1,
+			loud = 5000, loud_info = 3, ranks = { 0, 10, 30 } },
 		count = { 0, 0, 1, 3 }, fee = 15000, range = 25, apart = 150, cut = 30, sale_seconds = 15, sale_grams = 2,
 		icon = "blip_location_drugs",      -- its picture on the map
 		crew_size = 5, crew_range = 90,
@@ -449,6 +485,13 @@ local function corner_count(c)
 end
 
 -- "x,y,z|cash|n,n,...;..." (vise.storage "corners").
+-- Ajout local : le rang du gérant d'un coin (1 débutant, 2 confirmé, 3 expert).
+local MGR_RANKS = { "debutant", "confirme", "expert" }
+local function mgr_rank(c)
+	local M = CONFIG.corner.manager
+	local xp = c.mgr_xp or 0
+	return xp >= M.ranks[3] and 3 or xp >= M.ranks[2] and 2 or 1
+end
 local function corner_save()
 	local parts = table.create(#CORNERS)
 	for i, c in CORNERS do
@@ -461,6 +504,11 @@ local function corner_save()
 		infos[i] = c.info
 	end
 	pcall(CONFIG.sv_set, "cinfo", table.concat(infos, ","))
+	local mgrs = table.create(#CORNERS)     -- ajout local : les gérants
+	for i, c in CORNERS do
+		mgrs[i] = c.mgr and tostring(1 + (c.mgr_xp or 0)) or "0"     -- 0 : pas de gérant, sinon 1 + ses missions
+	end
+	pcall(CONFIG.sv_set, "cmgr", table.concat(mgrs, ","))
 	pcall(CONFIG.sv_set, "cday", CORNER.day or -1)
 	pcall(vise.events.emit, "drug_mine", table.concat(parts, ";"))
 end
@@ -499,6 +547,18 @@ local function corner_load()
 				i += 1
 				if CORNERS[i] ~= nil then
 					CORNERS[i].info = math.min(100, tonumber(v) or 0)
+				end
+			end
+		end
+		local okm, mgrs = pcall(CONFIG.sv_get, "cmgr")       -- ajout local : les gérants
+		if okm and type(mgrs) == "string" then
+			local i = 0
+			for v in string.gmatch(mgrs, "%d+") do
+				i += 1
+				local n = tonumber(v) or 0
+				if CORNERS[i] ~= nil then
+					CORNERS[i].mgr = n > 0
+					CORNERS[i].mgr_xp = math.max(0, n - 1)
 				end
 			end
 		end
@@ -630,6 +690,10 @@ local function corner_rows()
 	if at ~= nil then
 		rows = "|#Encaisser le coin:" .. owed() .. (owed() > 0 and ":1" or ":0") .. ":collect"
 			.. "|#Remplir le coin:" .. at.worth .. ":1:stock|#Fermer le coin:" .. at.cash .. ":1:close"
+		if type(C.manager) == "table" then      -- ajout local
+			rows ..= at.mgr and ("|#Renvoyer le gerant (" .. MGR_RANKS[mgr_rank(at)] .. " " .. C.manager.cut[mgr_rank(at)] .. "%):0:1:mgr")
+				or ("|#Engager un gerant (" .. C.manager.cut[1] .. "%):0:1:mgr")
+		end
 		for b, u in { { 1, "8 gars dans l'equipe:", C.upgrades.men, "upa" }, { 2, "Meilleures armes:", C.upgrades.guns, "upb" },
 			{ 4, "Gilets pour l'equipe:", C.upgrades.armour, "upc" } } do
 			if (at.up // u[1]) % 2 == 0 then
@@ -733,6 +797,389 @@ pcall(vise.events.on, "drug_state", function(text)
 	end
 end)
 
+-- ---- Ajout local : ton dossier de police (0 à 100), sur la page principale de l'appli ----------
+-- pts : le dossier ; act, raids, wit : ce que la police sait (activité, descentes et arrestations,
+-- témoins) ; warrant : le mandat d'arrêt, levé seulement par l'avocat du mandat. Sauvé : "dossier".
+local DOS = { pts = 0, act = 0, raids = 0, wit = 0, warrant = false, last = 0, fade = 0,
+	witness = nil, who = "", bribe_next = 0, heat = nil, stars = 0, lost_at = nil,
+	zx = nil, zy = nil, zz = nil, zj = nil, zc = nil, wc = nil, inside = false, ring = 0, look = 0 }
+-- Les régions de police du jeu (LAW::_GET_JURISDICTION_AT_COORDS ; relevées par Cops Control Overhaul).
+local DOS_AREA = {
+	[0x53D45990] = "Vice City", [0xDB11C23A] = "Vice Beach", [0x47BB00B2] = "Vice Beach", [0x9AAAA694] = "Vice Beach",
+	[0xDAD12E19] = "la périphérie de Vice City", [0xDA5E32BB] = "la périphérie de Vice City",
+	[0x57F0D646] = "Hamlet", [0x8DFE5035] = "Hamlet", [0x439D2706] = "Key Lento", [0x73D3DF94] = "Ambrosia",
+	[0x93F4EB89] = "Port Gellhorn", [0x14B57221] = "Capri",
+	[0x0812EE80] = "Kelly County", [0x821D7253] = "Kelly County", [0x95A35AF4] = "Kelly County",
+	[0x78A5CFCD] = "Leonard County", [0x593A247C] = "Leonard County", [0x4D3B385A] = "Leonard County", [0x4F04612E] = "Leonard County",
+	[0x3241908D] = "Lummox County", [0x85B035DD] = "Lummox County", [0x1D77E76C] = "Lummox County",
+	[0x6ECDB4D4] = "Mariana County", [0xC327C530] = "Mariana County", [0xFF5B0FFF] = "Mariana County",
+}
+local function dos_jur(x, y, z)
+	local ok, j = pcall(N, "LAW::_GET_JURISDICTION_AT_COORDS", "v3->u32", x, y, z)
+	return ok and type(j) == "number" and j ~= 0 and j or nil
+end
+-- Les voitures de police à moins de 80 m qui te prennent en chasse allument gyrophares et sirène
+-- (la recherche des véhicules proches vient de drug_descente.luau, la reconnaissance d'une voiture de
+-- police de Real Garages).
+local DOS_NONE = string.rep("\0", 16)
+local function dos_lights()
+	if not have_pos then
+		return
+	end
+	local ok, set = pcall(N, "ITEMSETS::CREATE_ITEMSET", "b->i32", true)
+	if not ok or type(set) ~= "number" or set < 0 then
+		return
+	end
+	local ok2, n = pcall(N, "ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", px, py, pz, 80.0, set, 2)
+	if ok2 and type(n) == "number" then
+		for i = 0, math.min(n, 40) - 1 do
+			local ok3, item = pcall(N, "ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,i32->i32", i, set)
+			if ok3 and type(item) == "number" then
+				local ok4, v = pcall(N, "MISC::_GET_VEHICLE_FROM_INDEXED_ITEM", "i32->h", item)
+				if ok4 and type(v) == "string" and v ~= DOS_NONE then
+					local okl, law = pcall(N, "VEHICLE::_IS_LAW_ENFORCEMENT_VEHICLE", "h->b", v)
+					local oks, on = pcall(N, "VEHICLE::IS_VEHICLE_SIREN_ON", "h->b", v)
+					if okl and law == true and oks and on == false then
+						pcall(N, "VEHICLE::_SET_VEHICLE_SPECIAL_LIGHTS", "h,b->", v, true)
+						pcall(N, "VEHICLE::SET_VEHICLE_SIREN", "h,b->", v, true)
+					end
+				end
+			end
+		end
+	end
+	pcall(N, "ITEMSETS::DESTROY_ITEMSET", "i32->", set)
+end
+local function dos_region(j)       -- le nom de la région, ou son numéro si elle n'est pas connue
+	return j ~= nil and (DOS_AREA[j] or tostring(j)) or nil
+end
+-- Le cercle rouge du mandat sur la carte (comme les territoires disputés de drug_ui.luau).
+local function dos_ring_drop()
+	if DOS.blip ~= nil then
+		local b = buffer.fromstring(string.pack("<i4", DOS.blip))
+		pcall(N, "MAP::REMOVE_BLIP", "buf->", b)
+		if buffer.readi32(b, 0) ~= 0 then      -- le plugin l'enlève
+			vise.log("drug_dealer: UNBL " .. DOS.blip)
+		end
+	end
+	DOS.blip = nil
+end
+-- La région sur la carte : le jeu n'en donne pas le contour, alors on la mesure (sa carte de police
+-- lue tous les `step` m autour du coin, quelques points par image) ; le cercle rouge a son centre et sa surface.
+local function dos_scan_start()
+	DOS.scan = { i = 0, n = 41, step = 300, sx = 0, sy = 0, cnt = 0 }
+	DOS.rx, DOS.ry, DOS.rr = nil, nil, nil
+end
+local function dos_scan()
+	local S = DOS.scan
+	if S == nil or DOS.zx == nil or DOS.zj == nil then
+		return
+	end
+	local want = dos_region(DOS.zj)
+	for _ = 1, 30 do
+		if S.i >= S.n * S.n then
+			if S.cnt > 0 then
+				DOS.rx, DOS.ry = S.sx / S.cnt, S.sy / S.cnt
+				DOS.rr = math.clamp(math.sqrt(S.cnt * S.step * S.step / math.pi), 300, 7000)
+				vise.log(TAG .. string.format("dossier: region %s measured, %d points, circle %.0f m at %.0f %.0f", want, S.cnt, DOS.rr, DOS.rx, DOS.ry))
+			end
+			DOS.scan = nil
+			dos_ring_drop()      -- redessiné à sa taille
+			DOS.ring = 0
+			return
+		end
+		local gx, gy = S.i % S.n, S.i // S.n
+		local x = DOS.zx + (gx - (S.n - 1) / 2) * S.step
+		local y = DOS.zy + (gy - (S.n - 1) / 2) * S.step
+		if dos_region(dos_jur(x, y, DOS.zz)) == want then
+			S.sx += x
+			S.sy += y
+			S.cnt += 1
+		end
+		S.i += 1
+	end
+end
+local function dos_ring(radius)
+	if DOS.blip ~= nil then
+		local ok, there = pcall(N, "MAP::DOES_BLIP_EXIST", "i32->b", DOS.blip)
+		if ok and there ~= false then
+			return
+		end
+		DOS.blip = nil      -- le jeu l'a enlevé (à ta mort par exemple) : refait
+	end
+	local cx, cy = DOS.rx or DOS.zx, DOS.ry or DOS.zy
+	radius = DOS.rr or radius
+	local ok, id = pcall(N, "MAP::BLIP_ADD_FOR_RADIUS", "u32,v3,f32,b->i32", vise.joaat("blip_style_radius_flash"), cx, cy, DOS.zz, radius, false)
+	if ok and type(id) == "number" and id ~= 0 then
+		DOS.blip = id
+		pcall(N, "MAP::BLIP_ADD_MODIFIER", "i32,u32->b", id, vise.joaat("blip_modifier_enemy"))
+		pcall(N, "MAP::_BLIP_OVERRIDE_COLOUR", "i32,b,u32->b", id, true, vise.joaat("color_red"))
+	end
+end
+pcall(vise.on_unload, dos_ring_drop)
+local DOS_NAME = { "aucun", "surveille", "enquete", "mandat d'arret" }
+local DOS_SAY = { "plus rien", "surveillé", "en enquête", "mandat d'arrêt" }      -- pour les messages
+local function dos_save()
+	pcall(CONFIG.sv_set, "dossier", string.format("%.1f,%.1f,%.1f,%.1f,%d", DOS.pts, DOS.act, DOS.raids, DOS.wit, DOS.warrant and 1 or 0)
+		.. (DOS.zx ~= nil and string.format(",%.1f,%.1f,%.1f,%d", DOS.zx, DOS.zy or 0, DOS.zz or 0, DOS.zj or 0) or ""))
+end
+do
+	local ok, v = pcall(CONFIG.sv_get, "dossier")
+	if ok and type(v) == "string" then
+		local t = {}
+		for n in string.gmatch(v, "-?[%d%.]+") do
+			table.insert(t, tonumber(n) or 0)
+		end
+		DOS.pts, DOS.act, DOS.raids, DOS.wit = t[1] or 0, t[2] or 0, t[3] or 0, t[4] or 0
+		DOS.warrant = t[5] == 1
+		if t[8] ~= nil then      -- la zone rouge du mandat
+			DOS.zx, DOS.zy, DOS.zz = t[6], t[7], t[8]
+			DOS.zj = (t[9] or 0) ~= 0 and t[9] or nil
+		end
+	end
+end
+local function dos_level()
+	local D = CONFIG.dossier
+	if type(D) ~= "table" then
+		return 1
+	elseif DOS.warrant then
+		return 4
+	end
+	return DOS.pts >= D.levels[3] and 4 or DOS.pts >= D.levels[2] and 3 or DOS.pts >= D.levels[1] and 2 or 1
+end
+-- Des points au dossier ; kind : "act", "raids" ou "wit" ; c : le coin en cause, s'il y en a un.
+local function dos_add(n, kind, why, c)
+	local D = CONFIG.dossier
+	if type(D) ~= "table" or n <= 0 then
+		return
+	end
+	local before = dos_level()
+	DOS.pts = math.min(100, DOS.pts + n)
+	DOS[kind] = (DOS[kind] or 0) + n
+	DOS.last, DOS.fade = tick, 0
+	if c ~= nil then
+		DOS.zc = c
+	end
+	vise.log(TAG .. string.format("dossier: +%.1f (%s): now %.1f", n, tostring(why), DOS.pts))
+	local now = dos_level()
+	if now == 4 and not DOS.warrant then
+		-- la zone rouge : le coin en cause, sinon le plus chaud de tes coins, sinon là où tu es
+		local z = (DOS.zc ~= nil and table.find(CORNERS, DOS.zc)) and DOS.zc or nil
+		for _, o in CORNERS do
+			if z == nil or o.info > z.info and z ~= DOS.zc then
+				z = o
+			end
+		end
+		if z ~= nil then
+			DOS.zx, DOS.zy, DOS.zz = z.x, z.y, z.z
+		else
+			DOS.zx, DOS.zy, DOS.zz = px, py, pz
+		end
+		DOS.warrant, DOS.lost_at, DOS.inside = true, nil, false
+		DOS.zj = dos_jur(DOS.zx, DOS.zy, DOS.zz)
+		dos_scan_start()
+		say("MANDAT D'ARRÊT : la police a assez sur toi. Toute la région " .. (DOS.zj ~= nil and ("de " .. dos_region(DOS.zj)) or "autour de ton coin")
+			.. " est en alerte (le grand cercle rouge sur la carte) : tant que tu n'as pas payé l'avocat du mandat ($" .. D.warrant_lawyer .. "), la police t'y reconnaît.")
+	elseif now > before and now == 3 then
+		say("Ton dossier de police passe en enquête : les versements de tes gérants sur BuckMe sont surveillés.")
+	elseif now > before and now == 2 then
+		say("La police a ouvert un dossier sur toi : tu es surveillé. Tes coins vont chauffer plus vite.")
+	end
+	dos_save()
+end
+-- Un de tes gars arrêté : il peut parler, sauf si tu le fais taire à temps.
+local function dos_witness(who, chance, c)
+	local D = CONFIG.dossier
+	if type(D) ~= "table" or DOS.witness ~= nil or math.random(100) > chance then
+		return
+	end
+	DOS.witness, DOS.who, DOS.wc = tick + D.witness_minutes * 60 * 43, who, c
+	say(who .. " risque de parler à la police. Tu as " .. D.witness_minutes .. " min pour le faire taire ($" .. D.shush
+		.. ", page principale de l'appli).")
+end
+local function dos_step(ped)
+	local D = CONFIG.dossier
+	if type(D) ~= "table" then
+		return
+	end
+	if COOL.known then      -- la pression gagnée (ventes, bagarres...) remplit le dossier, un peu
+		if DOS.heat ~= nil and COOL.v > DOS.heat then
+			dos_add((COOL.v - DOS.heat) * D.act_rate, "act", "pressure")
+		end
+		DOS.heat = COOL.v
+	end
+	local stars = CORNER.stars or 0
+	if stars > 0 and DOS.stars == 0 and not DOS.warrant then
+		dos_add(D.stars, "act", "wanted")
+	end
+	DOS.stars = stars
+	if DOS.witness ~= nil and tick >= DOS.witness then
+		DOS.witness = nil
+		say(DOS.who .. " a parlé à la police : ton dossier s'alourdit.")
+		dos_add(D.witness, "wit", "a witness talked", DOS.wc)
+	end
+	if DOS.warrant and DOS.zx == nil and have_pos then      -- un mandat sans zone (ancienne sauvegarde) : ton coin le plus chaud
+		local z = nil
+		for _, o in CORNERS do
+			if z == nil or o.info > z.info then
+				z = o
+			end
+		end
+		DOS.zx, DOS.zy, DOS.zz = z ~= nil and z.x or px, z ~= nil and z.y or py, z ~= nil and z.z or pz
+		DOS.zj = dos_jur(DOS.zx, DOS.zy, DOS.zz)
+		dos_save()
+	end
+	if DOS.warrant and DOS.zx ~= nil then      -- le mandat : la zone rouge, en alerte jusqu'à l'avocat du mandat
+		if DOS.rr == nil and DOS.scan == nil and DOS.zj ~= nil then      -- la région pas encore mesurée (après un chargement)
+			dos_scan_start()
+		end
+		if tick >= DOS.ring and DOS.scan == nil then      -- le cercle rouge, refait si le jeu l'a enlevé
+			DOS.ring = tick + 10 * 43
+			dos_ring(D.warrant_radius)
+		end
+		if DOS.zj == nil and tick >= DOS.look then      -- la région du coin (le jeu n'avait peut-être pas fini de charger)
+			DOS.look = tick + 10 * 43
+			DOS.zj = dos_jur(DOS.zx, DOS.zy, DOS.zz)
+			if DOS.zj ~= nil then
+				dos_save()
+			end
+		end
+		local inside = false
+		if have_pos and DOS.zj ~= nil then      -- toute la région de police du coin
+			inside = dos_region(dos_jur(px, py, pz)) == dos_region(DOS.zj)
+		elseif have_pos then      -- la région inconnue : le cercle autour du coin
+			inside = (px - DOS.zx) ^ 2 + (py - DOS.zy) ^ 2 < D.warrant_radius ^ 2
+		end
+		if inside and not DOS.inside then
+			say("Tu entres dans la zone rouge" .. (DOS.zj ~= nil and (" (" .. dos_region(DOS.zj) .. ")") or "") .. " : la police y a ton signalement.")
+			DOS.lost_at = tick + 5 * 43
+		elseif not inside and DOS.inside then
+			say("Tu sors de la zone rouge.")
+		end
+		DOS.inside = inside
+		if DOS.hold ~= nil and tick >= DOS.hold.t then      -- les étoiles n'ont pas tenu (le jeu les enlève quand
+			DOS.hold.t = tick + 3 * 43      -- aucun policier ne te voit) : redemandées, comme Cops Control Overhaul
+			if stars == 0 and inside and DOS.hold.tries < 3 and tick < DOS.hold.stop then
+				DOS.hold.tries += 1
+				pcall(N, "PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, D.warrant_stars)
+				vise.log(TAG .. "dossier: the stars did not hold, asked again (" .. DOS.hold.tries .. ")")
+				stars = D.warrant_stars
+			elseif tick >= DOS.hold.stop or not inside then
+				DOS.hold = nil
+			end
+		end
+		if stars > 0 and tick % (2 * 43) < 43 then      -- tous les 2 s : gyrophares des voitures qui te suivent
+			dos_lights()
+		end
+		if not inside or stars > 0 then
+			if stars > 0 then
+				DOS.lost_at = nil
+			end
+		elseif DOS.lost_at == nil then      -- tu les as semés mais tu es encore dans la zone
+			DOS.lost_at = tick + 45 * 43
+		elseif tick >= DOS.lost_at then
+			DOS.lost_at = nil
+			pcall(N, "PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, D.warrant_stars)
+			DOS.hold = { t = tick + 2 * 43, stop = tick + 20 * 43, tries = 0 }
+			vise.log(TAG .. "dossier: warrant, spotted in the red zone")
+			say("Une patrouille t'a reconnu dans la zone rouge !")
+		end
+		return
+	end
+	if DOS.pts > 0 and tick - DOS.last >= D.quiet * 60 * 43 then      -- profil bas : il retombe
+		if DOS.fade == 0 then
+			DOS.fade = tick + D.fade * 60 * 43
+		elseif tick >= DOS.fade then
+			local before = dos_level()
+			DOS.pts = math.max(0, DOS.pts - 1)
+			DOS.fade = tick + D.fade * 60 * 43
+			if dos_level() < before then
+				say("Ton dossier de police retombe : " .. DOS_SAY[dos_level()] .. ".")
+			end
+			dos_save()
+		end
+	end
+end
+local function dos_rows()
+	local D = CONFIG.dossier
+	if type(D) ~= "table" then
+		return ""
+	end
+	local lvl = dos_level()
+	local rows = "|Mon dossier, " .. (DOS.warrant and DOS.inside and "zone rouge, recherche" or DOS.warrant and DOS.zj ~= nil and ("mandat, " .. string.gsub(dos_region(DOS.zj), "[:|]", "")) or DOS_NAME[lvl]) .. ":" .. math.floor(DOS.pts) .. ":4:none"
+		.. "|Police, activite " .. math.floor(DOS.act) .. " descentes " .. math.floor(DOS.raids) .. " temoins " .. math.floor(DOS.wit) .. ":0:6:none"
+	if D.test then      -- les commandes de test
+		rows ..= "|Test, dossier +20:0:7:xdos|Test, mandat d'arret:0:7:xwar|Test, temoin:0:7:xwit|Test, tout effacer:0:7:xclr"
+			.. "|Test, gerants en route:0:7:xgo|Test, gerants +10 missions:0:7:xxp|Test, gerants reperent la police:0:7:xspot"
+			.. "|Test, gerant arrete:0:7:xbust"
+	end
+	if DOS.witness ~= nil then
+		rows ..= "|Faire taire, " .. string.gsub(DOS.who, "[:|]", "") .. " (" .. math.max(1, math.ceil((DOS.witness - tick) / (60 * 43))) .. " min):" .. D.shush .. ":1:shush"
+	end
+	if DOS.warrant then
+		rows ..= "|Avocat, lever le mandat:" .. D.warrant_lawyer .. ":1:warrant"
+	else
+		if DOS.pts >= 1 then
+			local floor_at = lvl >= 2 and D.levels[lvl - 1] or 0
+			local quiet = math.max(0, D.quiet * 60 * 43 - (tick - DOS.last)) / (60 * 43)
+			local mins = math.ceil(quiet + (math.floor(DOS.pts) - floor_at + (lvl >= 2 and 1 or 0)) * D.fade)
+			rows ..= "|" .. (lvl >= 2 and "Retombe d'un niveau dans" or "Efface dans") .. ":" .. mins .. ":5:none"
+		end
+		if DOS.pts >= 10 then
+			rows ..= "|Corrompre un flic:" .. D.bribe .. (tick >= DOS.bribe_next and ":1:bribe" or ":0:bribe")
+		end
+	end
+	return rows
+end
+-- L'appli : "shush" (faire taire un témoin), "bribe" (corrompre un flic), "warrant" (l'avocat du mandat).
+local function dos_ask(act)
+	local D = CONFIG.dossier
+	if act == "shush" and DOS.witness == nil then
+		say("Plus personne ne menace de parler.")
+		return nil
+	elseif act == "bribe" and DOS.warrant then
+		say("Un flic ne peut rien contre un mandat d'arrêt : il faut l'avocat du mandat.")
+		return nil
+	elseif act == "bribe" and tick < DOS.bribe_next then
+		say("Tu viens déjà de graisser une patte. Attends un peu avant de recommencer.")
+		return nil
+	elseif act == "warrant" and not DOS.warrant then
+		say("Il n'y a pas de mandat d'arrêt contre toi.")
+		return nil
+	end
+	return act == "shush" and D.shush or act == "bribe" and D.bribe or D.warrant_lawyer
+end
+local function dos_paid(what, price)
+	local D = CONFIG.dossier
+	if what == "shush" then
+		say("Payé $" .. price .. " : " .. (DOS.who ~= "" and DOS.who or "ton gars") .. " ne dira rien.")
+		DOS.witness = nil
+	elseif what == "bribe" then
+		DOS.bribe_next = tick + D.bribe_gap * 60 * 43
+		if math.random(100) <= D.bribe_fail then
+			say("Payé $" .. price .. ", mais le flic a tout signalé : ton dossier s'alourdit.")
+			dos_add(D.bribe_back, "act", "a bribe went wrong")
+		else
+			DOS.pts = math.max(0, DOS.pts - D.bribe_off)
+			dos_save()
+			say("Payé $" .. price .. " : un flic a fait disparaître une partie de ton dossier. Il est maintenant : " .. DOS_SAY[dos_level()] .. ".")
+		end
+	elseif what == "warrant" then
+		DOS.warrant, DOS.lost_at, DOS.inside = false, nil, false
+		dos_ring_drop()
+		DOS.scan, DOS.rx, DOS.ry, DOS.rr = nil, nil, nil, nil
+		DOS.zx, DOS.zy, DOS.zz, DOS.zj = nil, nil, nil, nil      -- la zone rouge s'efface d'elle-même (plus redessinée)
+		DOS.pts = math.min(DOS.pts, D.warrant_after)
+		DOS.last, DOS.fade = tick, 0
+		dos_save()
+		local ok, ped = pcall(N, "PLAYER::PLAYER_PED_ID", "->h")
+		if ok then
+			pcall(N, "PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, 0)
+		end
+		say("Payé $" .. price .. " : ton avocat a fait lever le mandat d'arrêt. La zone rouge est levée, mais ton dossier reste ouvert : "
+			.. DOS_SAY[dos_level()] .. ".")
+	end
+end
+
 -- The app's rows for cooling off: "C|<name>:<dollars>:<can be had now 0/1>:<word>|...".
 -- Set 84, rival corners (drug_dropoff.luau): its rows for the app; one taken over is yours.
 local RIVAL
@@ -774,7 +1221,7 @@ local function cool_rows()
 	-- Set 148: below the corner level, TURF WARS says when corners unlock. Set 177: the gang wars'
 	-- rows (lib\drug_turf.luau) are there at any level.
 	local rival = (corner_max() > 0 and "" or ("|#Coins, des Grossiste:" .. CONFIG.corner.fee .. ":0:none")) .. (RIVAL or "")
-	local rows = (FRONT.owed > 0 and ("|Dette, " .. string.gsub(FRONT.name, "[:|]", "") .. ":" .. FRONT.owed .. ":0:none") or "")
+	local rows = dos_rows() .. (FRONT.owed > 0 and ("|Dette, " .. string.gsub(FRONT.name, "[:|]", "") .. ":" .. FRONT.owed .. ":0:none") or "")
 		.. corner_rows() .. rival .. (COOL.trap or "") .. (COOL.plugs or "") .. (COOL.work or "") .. (COOL.bank and ("|Cash vers BuckMe:" .. ASIDE + WAL .. (ASIDE + WAL > 0 and ":1:aside" or ":0:aside")) or "")
 	if type(C) ~= "table" or not COOL.known then
 		return "C|" .. rows
@@ -1559,8 +2006,18 @@ local function paid()
 		end
 		return
 	end
+	if what == "shush" or what == "bribe" or what == "warrant" then      -- ajout local : ton dossier
+		pay = nil
+		return dos_paid(what, price)
+	end
 	pay = nil
 	pcall(vise.events.emit, "drug_heat", "lawyer|1|")
+	local D = CONFIG.dossier      -- ajout local : l'avocat allège aussi ton dossier
+	if type(D) == "table" and DOS.pts > 0 and not DOS.warrant then
+		DOS.pts = math.max(0, DOS.pts - D.lawyer)
+		dos_save()
+		return say("Payé $" .. price .. " : pression effacée et dossier allégé (" .. DOS_SAY[dos_level()] .. "). Ton avocat te sortira de ta prochaine arrestation.")
+	end
 	say("Payé $" .. price .. " : pression effacée. Ton avocat te sortira de ta prochaine arrestation.")
 end
 
@@ -1714,6 +2171,16 @@ local function corner_act(act, inv, ped)
 		corner_hire(inv, ped)
 	elseif #CORNERS == 0 then
 		return
+	elseif act == "mgr" and at ~= nil and type(CONFIG.corner.manager) == "table" then     -- ajout local : le gérant
+		local M = CONFIG.corner.manager
+		at.mgr = not at.mgr
+		at.mgr_xp, at.job, at.mgr_caught, at.mgr_spot, at.mgr_road = 0, nil, false, nil, nil
+		at.mgr_next, at.mgr_wait, at.mgr_dry = tick + 60 * 43, 0, false
+		corner_save()
+		local i = table.find(CORNERS, at) or 0
+		say(at.mgr and ("Un gérant débutant tient maintenant ton coin " .. i .. ". Il garde " .. M.cut[1] .. " % du cash, va chercher la came à ta trap house par "
+			.. M.carry .. " g et cache tout s'il repère la police. Avec l'expérience il ira plus vite, mais il prendra une plus grosse part.")
+			or ("Tu as renvoyé le gérant du coin " .. i .. "."))
 	elseif act == "remote" then      -- tous les coins, à distance, contre une commission
 		if owed() < 1 then
 			say("Rien à encaisser pour l'instant.")
@@ -1797,6 +2264,290 @@ local function corner_fx()
 	end
 end
 
+-- Ajout local : les gérants de coin. Tes trap houses (drug_trap.luau, "nom|x,y,z|réserve;...").
+local MGR_HOUSES = {}
+local MGR_GOT = {}
+local MGR_SPEED = { 1, 0.8, 0.6 }      -- le temps de ses missions, selon son rang
+local MGR_SAFE = { 1, 0.85, 0.7 }      -- ses risques en route, selon son rang
+pcall(vise.events.on, "drug_traps_own", function(text)
+	local t = {}
+	for x, y, id in string.gmatch(tostring(text), "|([-%d%.]+),([-%d%.]+),[-%d%.]+|(%d+)") do
+		local h = { id = tonumber(id), x = tonumber(x), y = tonumber(y) }
+		if h.id ~= nil and h.x ~= nil and h.y ~= nil then
+			table.insert(t, h)
+		end
+	end
+	MGR_HOUSES = t
+end)
+pcall(vise.events.on, "drug_mgr_got", function(text)     -- drug_dealer.luau : "<coin>|Weed=12,Cocaine=5"
+	if #MGR_GOT < 20 then
+		table.insert(MGR_GOT, tostring(text))
+	end
+end)
+-- Tes trap houses, la plus proche du coin d'abord : { id, d (mètres) }.
+local function mgr_houses(c)
+	local list = {}
+	for _, h in MGR_HOUSES do
+		table.insert(list, { id = h.id, d = math.sqrt((h.x - c.x) ^ 2 + (h.y - c.y) ^ 2) })
+	end
+	table.sort(list, function(a, b)
+		return a.d < b.d
+	end)
+	return list
+end
+-- Un trajet tourne mal ? "rob" (braqué), "control" (contrôle de police) ou nil.
+local function mgr_road(c, M, d)
+	local f = MGR_SAFE[mgr_rank(c)]
+	local rob = math.min(20, M.rob * d / 1000) * f
+	local ctl = M.control * (c.info // 10) * f
+	local r = math.random() * 100
+	if r < rob then
+		return "rob"
+	elseif r < rob + ctl then
+		return "control"
+	end
+	return nil
+end
+local function mgr_fire(i, c, text)      -- il est arrêté
+	c.mgr, c.mgr_xp, c.job, c.mgr_caught, c.mgr_road = false, 0, nil, false, nil
+	corner_save()
+	say(text)
+	if type(CONFIG.dossier) == "table" then
+		dos_add(CONFIG.dossier.mgr, "raids", "manager arrested", c)
+		dos_witness("Ton gérant du coin " .. i, CONFIG.dossier.witness_chance, c)
+	end
+end
+-- Une mission réussie : il prend de l'expérience.
+local function mgr_done(i, c)
+	local M = CONFIG.corner.manager
+	local before = mgr_rank(c)
+	c.mgr_xp = (c.mgr_xp or 0) + 1
+	local now = mgr_rank(c)
+	if now > before then
+		say("Ton gérant du coin " .. i .. " devient " .. (now == 3 and "expert" or "confirmé")
+			.. " : plus rapide, plus prudent, il repère mieux la police. Il prend maintenant " .. M.cut[now] .. " % du cash.")
+	end
+end
+-- Un contrôle de police en route : la charge est perdue, la tension monte, et il peut tomber.
+local function mgr_control(i, c, M, what)
+	c.info = math.min(100, c.info + 5)
+	if math.random(100) <= M.arrest then
+		mgr_fire(i, c, "Ton gérant du coin " .. i .. " s'est fait contrôler avec " .. what .. " : il est arrêté. Engage-en un autre.")
+	else
+		say("Ton gérant du coin " .. i .. " s'est fait contrôler : il a jeté " .. what .. " et s'en est tiré.")
+	end
+end
+-- La police est venue sur un coin tenu par un gérant : `arrest` % de risque qu'il tombe,
+-- `caught` % si elle l'a trouvé en train de sortir la came.
+local function mgr_raided(i, c)
+	local M = type(CONFIG.corner) == "table" and CONFIG.corner.manager
+	if not c.mgr or c.test or type(M) ~= "table" then
+		c.mgr_caught = false
+		return
+	end
+	local chance = c.mgr_caught and M.caught or M.arrest
+	c.mgr_caught = false
+	if math.random(100) <= chance then
+		mgr_fire(i, c, "Ton gérant du coin " .. i .. " s'est fait arrêter pendant la descente. Engage-en un autre.")
+	else
+		say("Ton gérant du coin " .. i .. " a filé à temps : la police ne l'a pas eu.")
+	end
+end
+-- Le cash d'un coin sur BuckMe, moins la part du gérant ; vrai si la banque a été appelée.
+local function mgr_bank(i, c, M)
+	if c.cash < 100 then
+		return false
+	end
+	local cut = M.cut[mgr_rank(c)]
+	if math.random() * 100 < (M.rob_cash or M.rob) * MGR_SAFE[mgr_rank(c)] then      -- il se fait braquer en allant déposer
+		say("Ton gérant du coin " .. i .. " s'est fait braquer en allant déposer le cash : $" .. c.cash .. " perdus.")
+		c.cash = 0
+		corner_save()
+		return false
+	end
+	local net = c.cash - math.floor(c.cash * cut / 100 + 0.5)
+	local D, seized = CONFIG.dossier, 0
+	if type(D) == "table" and dos_level() >= 3 and net >= D.freeze_from and math.random(100) <= D.freeze_chance then
+		seized = math.floor(net * D.freeze_cut / 100)      -- ton dossier est en enquête : une partie est gelée
+		net -= seized
+		c.cash = math.max(0, c.cash - seized)
+		say("La police a gelé une partie du versement du coin " .. i .. " : $" .. seized .. " saisis.")
+	end
+	local ok, got = pcall(N, "VISE::_BANK_CREDIT", "i64->i64", net)
+	if not ok or type(got) ~= "number" or got <= 0 then
+		vise.log(TAG .. "manager " .. i .. ": BuckMe took nothing (" .. tostring(got) .. "), next time")
+		return true
+	end
+	got = math.min(got, net)
+	local taken = got >= net and c.cash or math.ceil(got * 100 / (100 - cut))
+	c.cash = math.max(0, c.cash - taken)
+	local loud = got // M.loud
+	local text = "Gérant du coin " .. i .. " : $" .. got .. " versés sur BuckMe (sa part : $" .. (taken - got) .. ")."
+	if loud > 0 then      -- un gros versement se remarque
+		c.info = math.min(100, c.info + loud * M.loud_info)
+		text ..= " Un si gros versement se remarque : tension " .. c.info .. "/100."
+	end
+	mgr_done(i, c)
+	corner_save()
+	say(text)
+	return true
+end
+local function manager_step()
+	local M = type(CONFIG.corner) == "table" and CONFIG.corner.manager
+	if type(M) ~= "table" then
+		return
+	end
+	while #MGR_GOT > 0 do      -- il revient de la trap house
+		local ci, list = string.match(table.remove(MGR_GOT, 1), "^(%d+)|(.*)$")
+		local i = tonumber(ci) or 0
+		local c = CORNERS[i]
+		local road = c ~= nil and c.mgr_road or nil
+		local got = 0
+		for name, n in string.gmatch(list or "", "([^=,]+)=(%d+)") do
+			local k, g = table.find(CORNER_DRUGS, name), tonumber(n) or 0
+			if c ~= nil and k ~= nil and g > 0 then
+				if road == nil then
+					c.stock[k] += g
+				end
+				got += g
+			elseif g > 0 then
+				pcall(vise.events.emit, "drug_heat", "back|" .. g .. "|" .. name)     -- plus de coin : sur toi
+			end
+		end
+		if c ~= nil then
+			c.mgr_road = nil
+			corner_count(c)
+			c.mgr_wait = tick + 60 * 43
+			if got > 0 and road == "rob" then
+				corner_save()
+				say("Ton gérant du coin " .. i .. " s'est fait braquer en revenant de ta trap house : " .. got .. " g perdus.")
+			elseif got > 0 and road == "control" then
+				corner_save()
+				mgr_control(i, c, M, got .. " g")
+			elseif got > 0 then
+				c.mgr_dry = false
+				mgr_done(i, c)
+				corner_save()
+				say("Le gérant du coin " .. i .. " a ramené " .. got .. " g de ta trap house. Le coin a maintenant " .. c.sum .. " g.")
+			else
+				c.mgr_wait = tick + 3 * 60 * 43
+				if not c.mgr_dry then
+					c.mgr_dry = true
+					say("Le gérant du coin " .. i .. " n'a plus rien à prendre dans tes trap houses.")
+				end
+			end
+		end
+	end
+	local banked = false
+	for i, c in CORNERS do
+		if c.mgr then
+			local police = (c.search or 0) > 0
+			local f = MGR_SPEED[mgr_rank(c)]
+			if police and c.job ~= nil then      -- la police est là : il laisse tout
+				if c.job.kind == "hide" then
+					c.mgr_caught = true
+					say("La police est arrivée au coin " .. i .. " avant que ton gérant ait fini de tout sortir : elle le trouve avec la came.")
+				else
+					say("La police est au coin " .. i .. " : ton gérant fait demi-tour.")
+				end
+				c.job = nil
+			end
+			if not c.dossier then
+				c.mgr_spot = nil      -- un nouveau dossier, un nouveau coup d'œil
+			elseif c.mgr_spot == nil then      -- la police monte un dossier : le repère-t-il ?
+				local chance = M.spot[c.level or 1] + (mgr_rank(c) - 1) * 15
+				if math.random(100) <= chance then
+					c.mgr_spot = tick + math.floor(math.random(30, 90) * f) * 43      -- le temps que ça lui revienne aux oreilles
+				else
+					c.mgr_spot = false
+					vise.log(TAG .. "manager " .. i .. ": did not spot the police file")
+				end
+			elseif c.mgr_spot ~= false and c.mgr_spot ~= true and tick >= c.mgr_spot then
+				c.mgr_spot = true
+				if not banked then
+					banked = mgr_bank(i, c, M)
+				end
+				local houses = mgr_houses(c)
+				if c.sum > 0 and #houses > 0 then
+					local secs = math.floor(math.random(M.hide[1], M.hide[2]) * f)
+					c.job = { kind = "hide", done = tick + secs * 43, d = houses[1].d, id = houses[1].id }
+					say("Ton gérant du coin " .. i .. " a eu vent du dossier de police : il sort la came, il lui faut environ "
+						.. math.ceil(secs / 60) .. " min.")
+				elseif c.sum > 0 then
+					say("Ton gérant du coin " .. i .. " a eu vent du dossier de police, mais tu n'as pas de trap house où cacher la came.")
+				else
+					say("Ton gérant du coin " .. i .. " a eu vent du dossier de police : il ne remet plus de came au coin pour l'instant.")
+				end
+				if c.job == nil and c.test_dossier then      -- test : rien à cacher, le faux dossier s'arrête
+					if (c.raid or 0) == 0 then
+						c.dossier = nil
+					end
+					c.test_dossier = nil
+				end
+			end
+			if c.job ~= nil and tick >= c.job.done then      -- une mission se termine
+				local job = c.job
+				c.job = nil
+				if job.kind == "hide" and c.test_dossier then      -- le faux dossier du test s'arrête là
+					if (c.raid or 0) == 0 then
+						c.dossier = nil
+					end
+					c.test_dossier = nil
+				end
+				local road = mgr_road(c, M, job.d)
+				if job.kind == "hide" then
+					local parts, got = {}, 0
+					for k, n in c.stock do
+						if n > 0 then
+							table.insert(parts, CORNER_DRUGS[k] .. "=" .. n)
+							got += n
+							c.stock[k] = 0
+						end
+					end
+					corner_count(c)
+					corner_save()
+					if got == 0 then
+						say("Ton gérant du coin " .. i .. " n'avait plus rien à cacher : tout a été vendu.")
+					elseif road == "rob" then
+						say("Ton gérant du coin " .. i .. " s'est fait braquer en route vers ta trap house : " .. got .. " g perdus.")
+					elseif road == "control" then
+						mgr_control(i, c, M, got .. " g")
+					else
+						pcall(vise.events.emit, "drug_mgr", "put|" .. job.id .. "|" .. table.concat(parts, ","))
+						mgr_done(i, c)
+						say("Le gérant du coin " .. i .. " a mis " .. got .. " g à l'abri dans ta trap house : la police ne trouvera rien.")
+					end
+				else
+					c.mgr_road = road
+					c.mgr_wait = tick + 30 * 43      -- le temps de décharger avant de repartir
+					pcall(vise.events.emit, "drug_mgr", "take|" .. i .. "|" .. job.n .. "|" .. job.ids)
+				end
+			end
+			if c.mgr and not banked and not police and c.job == nil and tick >= (c.mgr_next or 0) then
+				c.mgr_next = tick + M.every * 60 * 43
+				banked = mgr_bank(i, c, M)
+			end
+			local knows = c.dossier and c.mgr_spot == true
+			if c.mgr and not police and not knows and c.job == nil and (c.sum < M.low or c.mgr_force)
+					and tick >= (c.mgr_wait or 0) and not (c.off ~= nil and tick < c.off) then
+				c.mgr_force = nil
+				local houses = mgr_houses(c)
+				if #houses > 0 then
+					local ids = {}
+					for _, h in houses do
+						table.insert(ids, tostring(h.id))
+					end
+					local secs = math.floor((M.load + houses[1].d * 2 * 60 / M.speed) * f)
+					c.job = { kind = "take", done = tick + secs * 43, d = houses[1].d, n = math.max(10, math.min(M.carry, M.refill - c.sum)),
+						ids = table.concat(ids, ",") }
+					c.mgr_wait = tick + 60 * 43
+					vise.log(TAG .. "manager " .. i .. ": off to the trap house, " .. secs .. " s, " .. math.floor(houses[1].d) .. " m")
+				end
+			end
+		end
+	end
+end
+
 -- Once a minute for each corner: the police (a raid planned, on its way, here) and a rival crew.
 local function corner_trouble(i, c)
 	local C = CONFIG.corner
@@ -1861,7 +2612,11 @@ local function corner_trouble(i, c)
 					c.calm = c.off
 				end
 				say("La police a fouillé ton coin " .. i .. " : " .. corner_lose(c) .. " saisis.")
+				if not c.test and type(CONFIG.dossier) == "table" then      -- ajout local : ton dossier
+					dos_add(CONFIG.dossier.raid, "raids", "corner raided", c)
+				end
 			end
+			mgr_raided(i, c)        -- ajout local
 			c.test = false
 		end
 	elseif c.raid > 0 then
@@ -1950,7 +2705,7 @@ local function corner_sale(i, c)
 	CORNER.sold += n
 	-- la police apprend selon ce que tu as choisi de laisser : came posée et cash non encaissé
 	local bruit = (c.sum <= 1000 and 1 or c.sum < 5000 and 2 or 3) + (c.cash > 10000 and 1 or 0)
-	c.info = math.min(100, c.info + bruit)
+	c.info = math.min(100, c.info + bruit + (dos_level() >= 2 and 1 or 0))      -- ajout local : surveillé, ça chauffe plus vite
 	-- set 191: lib\drug_turf.luau hears of every sale (your pull on the block, a gang's tax, more on your turf)
 	pcall(vise.events.emit, "drug_corner_sold", string.format("%.2f|%.2f|%d", c.x, c.y, got))
 	corner_count(c)
@@ -1989,6 +2744,7 @@ local function corner_step()
 		return
 	end
 	corner_fx()         -- set 191
+	manager_step()      -- ajout local : les gérants
 	local at, sold = nil, false
 	if tick % 430 == 29 then     -- set 91: the Plug's marker made (again) if need be; drug_ui names it
 		local ok, there = blip_there(blip or 0)
@@ -2477,6 +3233,76 @@ function FRONT.step(inv, ped)
 end
 FRONT.load()
 
+-- Ajout local : les commandes de test (appli, page principale ; dossier.test = true).
+local function test_act(act)
+	local D, M = CONFIG.dossier, CONFIG.corner.manager
+	local managed = {}
+	for i, c in CORNERS do
+		if c.mgr then
+			table.insert(managed, i)
+		end
+	end
+	local need_mgr = act == "xgo" or act == "xxp" or act == "xspot" or act == "xbust"
+	if need_mgr and #managed == 0 then
+		return say("Test : aucun de tes coins n'a de gérant. Engage-en un d'abord (sur le coin, dans l'appli).")
+	elseif act == "xdos" then
+		say("Test : +20 points à ton dossier.")
+		dos_add(20, "act", "test")
+	elseif act == "xwar" then
+		say("Test : mandat d'arrêt.")
+		if not DOS.warrant then
+			dos_add(math.max(1, D.levels[3] - DOS.pts), "raids", "test", CORNERS[1])
+		end
+	elseif act == "xwit" then
+		DOS.witness = nil
+		dos_witness("Un de tes gars (test)", 100, CORNERS[1])
+	elseif act == "xclr" then
+		DOS.pts, DOS.act, DOS.raids, DOS.wit, DOS.witness = 0, 0, 0, 0, nil
+		dos_ring_drop()
+		DOS.scan, DOS.rx, DOS.ry, DOS.rr = nil, nil, nil, nil
+		DOS.warrant, DOS.zx, DOS.zy, DOS.zz, DOS.zj, DOS.lost_at, DOS.inside = false, nil, nil, nil, nil, nil, false
+		dos_save()
+		local ok, ped = pcall(N, "PLAYER::PLAYER_PED_ID", "->h")
+		if ok then
+			pcall(N, "PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, 0)
+		end
+		say("Test : ton dossier est effacé, plus de mandat ni de zone rouge.")
+	elseif act == "xgo" then
+		for _, i in managed do
+			local c = CORNERS[i]
+			if c.job ~= nil then
+				c.job.done = tick
+			else
+				c.mgr_force, c.mgr_wait = true, 0
+			end
+			c.mgr_next = tick + 20 * 43
+		end
+		say("Test : tes gérants finissent leur voyage tout de suite (sinon ils partent à ta trap house). Versement sur BuckMe dans 20 s.")
+	elseif act == "xxp" then
+		for _, i in managed do
+			local c = CORNERS[i]
+			for _ = 1, 10 do
+				mgr_done(i, c)
+			end
+		end
+		corner_save()
+		say("Test : +10 missions pour tes gérants.")
+	elseif act == "xspot" then
+		for _, i in managed do
+			local c = CORNERS[i]
+			if not c.dossier then
+				c.dossier, c.level, c.test_dossier = true, 1, true      -- un faux dossier : pas de vraie descente
+			end
+			c.mgr_spot = tick
+		end
+		say("Test : tes gérants ont vent d'un dossier de police (faux, aucune descente ne viendra). Ils vont sortir la came.")
+	elseif act == "xbust" then
+		local i = managed[1]
+		say("Test : une descente au coin " .. i .. " (" .. M.arrest .. " % de risque pour le gérant).")
+		mgr_raided(i, CORNERS[i])
+	end
+end
+
 local function act_on(inv, ped)
 	local act, i, n = string.match(want, "^p|(%a+)|?(%d*)|?(%d*)")
 	want = nil
@@ -2499,6 +3325,13 @@ local function act_on(inv, ped)
 		FRONT.pay(inv, ped)
 	elseif act == "lawyer" and type(CONFIG.cool) == "table" and COOL.known then
 		lawyer(inv, ped)
+	elseif string.sub(act or "", 1, 1) == "x" and type(CONFIG.dossier) == "table" and CONFIG.dossier.test then      -- ajout local : les tests
+		test_act(act)
+	elseif (act == "shush" or act == "bribe" or act == "warrant") and type(CONFIG.dossier) == "table" then      -- ajout local : ton dossier
+		local price = dos_ask(act)
+		if price ~= nil then
+			pay_for(act, price, inv, ped, true)
+		end
 	elseif (act == "tpay" or act == "cpay" or act == "bpay" or act == "wpay" or act == "kpay" or act == "gpay" or act == "lpay") and i ~= nil then
 		pay_quiet = act == "wpay"      -- set 157: a worker's restock, from BuckMe, refused without a word
 		act = act == "wpay" and "bpay" or act     -- set 121: a trap house, paid like the lawyer; set 128: cooking supplies
@@ -2509,7 +3342,7 @@ local function act_on(inv, ped)
 		if pay == nil or pay.what ~= what then
 			pcall(vise.events.emit, "drug_" .. what .. "_paid", "0")
 		end
-	elseif type(CONFIG.corner) == "table" and (act == "hire" or act == "corner" or act == "remote" or act == "collect" or act == "stock" or act == "close" or act == "upa" or act == "upb" or act == "upc") then
+	elseif type(CONFIG.corner) == "table" and (act == "hire" or act == "corner" or act == "remote" or act == "collect" or act == "stock" or act == "close" or act == "upa" or act == "upb" or act == "upc" or act == "mgr") then
 		corner_act(act, inv, ped)
 	elseif act == "aside" then
 		pcall(vise.events.emit, "drug_aside_bank", "1")   -- set 107: drug_dropoff.luau sends it
@@ -2684,6 +3517,11 @@ pcall(vise.events.on, "drug_search_arrest", function(text)
 		else
 			c.off, c.taken = tick + 10 * 60 * 43, tick + 10 * 60 * 43
 			say("Coin " .. i .. " : " .. corner_lose(c) .. " saisis. Plus personne n'y vend pendant 10 minutes.")
+			mgr_raided(i, c)        -- ajout local
+			if type(CONFIG.dossier) == "table" then      -- ajout local : ton dossier
+				dos_add(CONFIG.dossier.crew, "raids", "corner crew arrested", c)
+				dos_witness("Un de tes dealers du coin " .. i, CONFIG.dossier.crew_chance, c)
+			end
 		end
 	end
 end)
@@ -2708,6 +3546,10 @@ pcall(vise.events.on, "drug_search_wiped", function(text)
 			end
 			c.crew = false
 			say("Tes dealers sont tombés : le coin " .. i .. " est fermé 10 minutes.")
+			mgr_raided(i, c)        -- ajout local
+			if type(CONFIG.dossier) == "table" then      -- ajout local : ton dossier
+				dos_add(CONFIG.dossier.crew, "raids", "corner crew down", c)
+			end
 		end
 	end
 end)
@@ -2757,6 +3599,11 @@ vise.on_tick(function()
 			local oke, etoiles = pcall(N, "PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", ped)
 			CORNER.stars = oke and type(etoiles) == "number" and etoiles or 0
 		end
+	end
+	if tick % 43 == 23 and type(CONFIG.dossier) == "table" then      -- ajout local : ton dossier
+		dos_step(ped)
+	elseif DOS.scan ~= nil then      -- la région du mandat mesurée, quelques points par image
+		dos_scan()
 	end
 	plug_stay(ped)      -- set 218
 	if plug_next ~= nil then

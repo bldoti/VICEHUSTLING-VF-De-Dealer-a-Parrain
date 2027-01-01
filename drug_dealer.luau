@@ -2438,6 +2438,52 @@ local function heat_add(n, why)
     HEAT.v = math.clamp(HEAT.v + n, 0, 100)
     vise.log(TAG .. string.format("heat: %+d (%s): now %d", n, why, math.floor(HEAT.v + 0.5)))
 end
+-- Ajout local : le gérant d'un coin (drug_plug.luau). "put|<maison>|Weed=12,..." : la came d'un coin
+-- rangée dans la réserve de cette trap house. "take|<coin>|<grammes>|<maison>,<maison>" : jusqu'à
+-- tant de grammes pris dans ces réserves, répondu sur "drug_mgr_got" : "<coin>|Weed=12,...".
+pcall(vise.events.on, "drug_mgr", function(text)
+    local what, a, rest = string.match(tostring(text), "^(%a+)|(%d+)|(.*)$")
+    local n = tonumber(a) or 0
+    if what == "put" and n > 0 then
+        for name, g in string.gmatch(rest, "([^=,]+)=(%d+)") do
+            for i, drug in DRUGS do
+                if drug.name == name and (tonumber(g) or 0) > 0 then
+                    local v = stored("kept" .. n .. "_", drug) + tonumber(g)
+                    pcall(CONFIG.sv_set, "kept" .. n .. "_" .. drug.name, v)
+                    if n == house then
+                        kept[i] = v
+                        dirty = true
+                    end
+                end
+            end
+        end
+        vise.log(TAG .. "manager: a corner's drugs put away in trap house " .. n .. ": " .. rest)
+    elseif what == "take" then
+        local want, houses = string.match(rest, "^(%d+)|(.*)$")
+        want = tonumber(want) or 0
+        local got = {}
+        for h in string.gmatch(houses or "", "%d+") do
+            h = tonumber(h)
+            for i, drug in DRUGS do
+                if want > 0 and h ~= nil and h > 0 then
+                    local v = stored("kept" .. h .. "_", drug)
+                    local take = math.min(v, want)
+                    if take > 0 then
+                        pcall(CONFIG.sv_set, "kept" .. h .. "_" .. drug.name, v - take)
+                        if h == house then
+                            kept[i] = v - take
+                            dirty = true
+                        end
+                        want -= take
+                        table.insert(got, drug.name .. "=" .. take)
+                    end
+                end
+            end
+        end
+        vise.log(TAG .. "manager: corner " .. n .. " restocked from your trap houses: " .. (#got > 0 and table.concat(got, ",") or "nothing there"))
+        pcall(vise.events.emit, "drug_mgr_got", n .. "|" .. table.concat(got, ","))
+    end
+end)
 -- Set 68, from drug_plug.luau (kitchen raids, the lawyer, corners): "add|<heat>|<why>";
 -- "raid|<stars>|<why>": what is stashed in the kitchen is seized, and with stars (you were
 -- there) the game's police are called; "lawyer|1|": paid, for your next arrest.

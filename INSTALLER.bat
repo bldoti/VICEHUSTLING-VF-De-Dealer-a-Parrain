@@ -20,10 +20,13 @@ if errorlevel 1 (echo. & echo ECHEC de la copie de drug_descente. & goto fin)
 if not exist "%SCR%\drug_dealer.luau.avant_descente" copy /Y "%SCR%\drug_dealer.luau" "%SCR%\drug_dealer.luau.avant_descente" >nul
 copy /Y drug_dealer.luau "%SCR%\drug_dealer.luau" >nul
 if errorlevel 1 (echo. & echo ECHEC de la copie de drug_dealer. & goto fin)
+if not exist "%SCR%\drug_menu.luau.avant_descente" copy /Y "%SCR%\drug_menu.luau" "%SCR%\drug_menu.luau.avant_descente" >nul
+copy /Y drug_menu.luau "%SCR%\drug_menu.luau" >nul
+if errorlevel 1 (echo. & echo ECHEC de la copie de drug_menu. & goto fin)
 if not exist "%SCR%\lib\drug_turf.luau.avant_defense" copy /Y "%SCR%\lib\drug_turf.luau" "%SCR%\lib\drug_turf.luau.avant_defense" >nul
 copy /Y lib\drug_turf.luau "%SCR%\lib\drug_turf.luau" >nul
 if errorlevel 1 (echo. & echo ECHEC de la copie de drug_turf. & goto fin)
-echo OK : plugin, argent, descentes de police et defense des blocs et des coins installes. Tu peux lancer le jeu.
+echo OK : De Dealer a Parrain 1.4 installe (gerants, dossier de police, mandat, descentes, gangs). Tu peux lancer le jeu.
 :fin
 echo.
 pause

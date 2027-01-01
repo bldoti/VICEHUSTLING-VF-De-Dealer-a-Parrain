@@ -1279,6 +1279,7 @@ typedef struct {
     bool     body_member;       /* the game says he is in it (if not, he is told to follow you) */
     bool     body_fight;        /* he was sent at somebody */
     bool     body_fists;        /* local patch: sent with his fists (you fight with yours) */
+    ULONGLONG body_nudge;       /* local patch: when he was last looked at for standing about */
     int      press_looks;       /* 0.54.0: looks since he was told to hold you up */
     int      react_health;      /* 0.21.0: his health at the last look */
     bool     sided;             /* 0.21.3: a crew member was put on your side (the game's relationship group) */
@@ -1479,6 +1480,8 @@ static bool g_rival_clear;              /* all of them are dead */
 static int g_rival_acc;
 static ULONGLONG g_rival_nudge[44];
 #define RVA_NAT_COMBAT_ABILITY 0x03cd79c0ull  /* PED::SET_PED_COMBAT_ABILITY(ped, 0-2) */
+#define RVA_NAT_IS_SHOOTING   0x04bd1930ull   /* PED::IS_PED_SHOOTING(ped) -> bool */
+#define RVA_NAT_IN_COMBAT     0x03cd46a0ull   /* PED::IS_PED_IN_COMBAT(ped, target) -> bool */
 static bool g_rival_done[MAX_RIVAL];    /* you have been at his body */
 static bool g_rival_dead[MAX_RIVAL];    /* he was seen dead (the game may take the body away) */
 static bool g_rival_spared[MAX_RIVAL];  /* 0.58.6: he is dead or knocked out and it was not you or yours: not counted, nobody fights for it */
@@ -5622,7 +5625,37 @@ static bool g_fists_now;        /* local patch: you fight bare-handed someone ba
 /* A bodyguard or a crew member and the fight: sent at one of them, his gun looked after. */
 static void ally_fight(Slot *s, int idx, const uint64_t *you, Slot **foes, int n) {
     Slot *f = foes[idx % n];
-    if (!s->body_fight || s->body_foe[0] != f->handle[0] || s->body_foe[1] != f->handle[1] || s->body_fists != g_fists_now) {
+    bool again = false;
+    /* Local patch: the nearest of them, not one across the street he must walk up to first. */
+    if (n > 1) {
+        __declspec(align(16)) float me[4] = { 0, 0, 0, 0 };
+        if (car_coords(s->handle, me)) {
+            float best = 1e9f;
+            int j;
+            for (j = 0; j < n; j++) {
+                __declspec(align(16)) float at[4] = { 0, 0, 0, 0 };
+                if (car_coords(foes[j]->handle, at)) {
+                    float d = (at[0] - me[0]) * (at[0] - me[0]) + (at[1] - me[1]) * (at[1] - me[1]);
+                    if (d < best) { best = d; f = foes[j]; }
+                }
+            }
+        }
+    }
+    /* Local patch: every 3 s, one who fires at nobody is sent at the nearest again (as the rivals). */
+    if (s->body_fight && !s->body_fists && GetTickCount64() - s->body_nudge > 3000) {
+        __declspec(align(16)) uint64_t cret[4] = { 0 };
+        s->body_nudge = GetTickCount64();
+        if (ped_native(s, RVA_NAT_IS_SHOOTING, 0, 0, cret) && (cret[0] & 0xff) == 0) {
+            __declspec(align(16)) uint64_t cargs[8] = { 0 };       /* nor in a fight with the one he was sent at */
+            memset(cret, 0, sizeof cret);
+            cargs[0] = s->handle[0];
+            cargs[1] = s->handle[1];
+            cargs[2] = s->body_foe[0];
+            cargs[3] = s->body_foe[1];
+            if (s->body_foe[0] == 0 || (native_run(RVA_NAT_IN_COMBAT, cargs, cret) && (cret[0] & 0xff) == 0)) again = true;
+        }
+    }
+    if (!s->body_fight || again || s->body_foe[0] != f->handle[0] || s->body_foe[1] != f->handle[1] || s->body_fists != g_fists_now) {
         __declspec(align(16)) uint64_t args[8] = { 0 };
         bool ok;
         int i;
@@ -5644,7 +5677,9 @@ static void ally_fight(Slot *s, int idx, const uint64_t *you, Slot **foes, int n
             if (mine_own) ok = ok && ped_native(s, RVA_NAT_FLEE_ATTR, 0, 0, NULL);
         }
         for (i = 0; i < 5 && ok; i++) ok = ped_native(s, RVA_NAT_COMBAT_ATTR, (uint64_t)g_ally_attrs[i][0], (uint64_t)g_ally_attrs[i][1], NULL);
-        ok = ok && ped_native(s, RVA_NAT_ACCURACY, (s->kit & 1) ? 75 : 45, 0, NULL);      /* 0.27.0: trained */
+        ok = ok && ped_native(s, RVA_NAT_ACCURACY, (s->kit & 1) ? 75 : 55, 0, NULL);      /* 0.27.0: trained (local patch: 55, the rivals' 45 beaten) */
+        ok = ok && ped_native(s, RVA_NAT_COMBAT_ABILITY, 2, 0, NULL);                      /* local patch: as good as the rivals */
+        s->body_nudge = GetTickCount64();
         args[0] = s->handle[0];
         args[1] = s->handle[1];
         args[2] = f->handle[0];
@@ -5667,7 +5702,7 @@ static void ally_fight(Slot *s, int idx, const uint64_t *you, Slot **foes, int n
             args[7] = 4;
             native_run(RVA_NAT_CURRENT_WEAPON, args, NULL);
         }
-        logf_("%s: goes for %s%s", s->who, f->who, g_fists_now ? " with his fists, as you do" : "");
+        logf_("%s: goes for %s%s%s", s->who, f->who, g_fists_now ? " with his fists, as you do" : "", again ? " (stood about: sent again)" : "");
     }
     if (!s->body_fists) foe_gun_keep(s, you, false);
 }
@@ -6045,7 +6080,6 @@ static void react_look(Slot *s, int group, const uint64_t *you, bool quiet) {
  * one you are in a fist fight with, and the ped nearest to you within 25 m; any of them who is
  * in combat with you (PED::IS_PED_IN_COMBAT) and is not one of yours is gone for. And the log
  * says what the game answered each time you lose health. */
-#define RVA_NAT_IN_COMBAT     0x03cd46a0ull   /* PED::IS_PED_IN_COMBAT(ped, target) -> bool */
 #define RVA_NAT_MELEE_TARGET  0x04bcb5b0ull   /* PED::GET_MELEE_TARGET_FOR_PED(ped) -> entity */
 #define RVA_NAT_CLOSEST_PED   0x04bca8c0ull   /* PED::GET_CLOSEST_PED(place as 4 floats, radius, 1, 1, out handle, 0, 1, 1, 1) -> bool */
 #define RVA_NAT_LOCK_TARGET   0x04501370ull   /* PLAYER::GET_PLAYER_INTERACTION_TARGET_ENTITY(0, out handle, 0, 1) */
@@ -6092,7 +6126,6 @@ static bool fights_you(const uint64_t *who, const uint64_t *you) {
  * at (free aim, or locked on with a gun in your hand). A rival crew within 45 m of a shot of
  * yours, or one of them you aim at from within 35 m, fights you; whoever you are shooting at,
  * your crews and bodyguards go for too. */
-#define RVA_NAT_IS_SHOOTING   0x04bd1930ull   /* PED::IS_PED_SHOOTING(ped) -> bool */
 #define RVA_NAT_FREE_AIM_AT   0x044ff1e0ull   /* PLAYER::GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(0, out handle) -> bool */
 static uint32_t g_shot_tick = 0x80000000u;      /* when you were last seen firing */
 static uint64_t g_shot_at[2];                   /* the ped you aimed at then, if any */
@@ -6285,7 +6318,13 @@ static void body_step(void) {
         if (g_att_left > 0) react_keep(at);
     }
     hit = n == 0 && g_att_left > 0 && x_on(X_REACT);
-    g_fists_now = hit && !g_att.blocked && !you_armed(you) && !you_armed(g_att.handle);     /* local patch */
+    g_fists_now = hit && !g_att.blocked && !g_rival_hot && !you_armed(you) && !you_armed(g_att.handle);     /* local patch */
+    if (g_fists_now) {          /* never with a gang's man: he is only between two guns (his comes a moment later) */
+        int r;
+        for (r = 0; r < MAX_RIVAL && g_fists_now; r++)
+            if (slot_alive(g_rival[r]) && g_rival[r]->handle[0] == g_att.handle[0] && g_rival[r]->handle[1] == g_att.handle[1])
+                g_fists_now = false;
+    }
     for (i = 0; i < MAX_BODY; i++) {
         Slot *s = g_bg[i];
         if (slow) body_keep(s, i, you, at, n > 0 || (hit && !g_att.blocked));
