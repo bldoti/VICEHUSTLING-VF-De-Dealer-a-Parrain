@@ -268,7 +268,7 @@ local CONFIG = {
 			-- Ajout local : quand un gang revient sur un bloc à toi, il vient vraiment. men : hommes à
 			-- mettre à terre ; wave : combien arrivent à la fois (22 = tous ensemble) ; warn : minutes pour rejoindre le bloc.
 			-- Gagné : le bloc reste à toi. Pas venu à temps, parti du bloc ou tombé : il est à eux.
-			defend = { men = 22, corner_men = 30, wave = 22, warn = 4, aim = 45, stars = 4,      -- aim : précision des attaquants (le mod : 20) ; stars : à la fin
+			defend = { men = 22, corner_men = 22, wave = 22, warn = 4, aim = 45, stars = 4,      -- aim : précision des attaquants (le mod : 20) ; stars : à la fin
 				test_key = false } },      -- ajout local : F6 = attaque de test sur ton bloc le plus proche (false : coupé)
 		war_heat = 35,           -- heat for a shootout for a block
 		kill_heat = 2,           -- heat for each of their men you put down in a fight
